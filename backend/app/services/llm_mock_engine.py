@@ -803,13 +803,15 @@ def collect_embedding_inputs(raw) -> list[str]:
     return [json.dumps(raw, ensure_ascii=False, sort_keys=True)]
 
 
-def resolve_embedding_dim(request_body: dict, model: str) -> int:
-    """维度优先级：请求 dimensions > 模型名推断 > 默认 1536。"""
+def resolve_embedding_dim(request_body: dict, model: str, route_dim: int | None = None) -> int:
+    """维度优先级：请求 dimensions > 路由上配的维度 > 模型名推断 > 默认 1536。"""
     requested = request_body.get("dimensions")
     if isinstance(requested, (int, float)) and not isinstance(requested, bool):
         dim = int(requested)
         if dim > 0:
             return min(dim, MAX_EMBEDDING_DIM)
+    if route_dim and route_dim > 0:
+        return min(int(route_dim), MAX_EMBEDDING_DIM)
     return EMBEDDING_MODEL_DIMS.get(model, DEFAULT_EMBEDDING_DIM)
 
 
@@ -912,6 +914,54 @@ def controlled_vector(key: str, score: float, dim: int) -> list[float]:
     return [round(x / bn, 6) for x in b]
 
 
+# ───── 语义分组：输入里含某组关键词 → 回这一组的固定向量 ─────
+# 为什么不复用 SIM 指令：SIM 要测试者把指令写进 prompt，而真实业务的 prompt 是「我买的鞋子尺码不对，想退款」，
+# 没法塞指令。这里改成在路由上配「组 + 关键词」，prompt 里出现关键词就归到这一组。
+#   · 同组两句话 → 都回这组的固定向量 + 极小随机扰动，相似度稳定在 0.99 以上（≥ 常见阈值 0.95）；
+#   · 不同组 → 各组向量做了正交化，相似度 ≈ 0；
+#   · 一句话命中多个组 → 按组在列表里的顺序，先到先得；
+#   · 没命中任何组 → 照原来的方式回（SIM / 固定向量 / 随机 / 按字面）。
+EMBEDDING_GROUP_JITTER = 0.05   # 扰动幅度：同组两个带扰动向量的余弦 ≈ 1/(1+0.05²) ≈ 0.9975
+
+
+@lru_cache(maxsize=64)
+def _group_basis(names: tuple[str, ...], dim: int) -> tuple[tuple[float, ...], ...]:
+    """每个组名 → 一个确定性单位向量，并依次对前面的组做 Gram-Schmidt 正交化（组间相似度 ≈ 0）。"""
+    basis: list[list[float]] = []
+    for name in names:
+        v = _unit_from_seed(f"emb-group:{name}", dim)
+        raw = v
+        for b in basis:
+            dot = sum(x * y for x, y in zip(v, b))
+            v = [x - dot * y for x, y in zip(v, b)]
+        n = math.sqrt(sum(x * x for x in v))
+        # 维度比组数还少时没法再正交，退回原始种子向量（不让它变成零向量）
+        v = [x / n for x in v] if n > 1e-6 else raw
+        basis.append(v)
+    return tuple(tuple(b) for b in basis)
+
+
+def match_embedding_group(text: str, groups: list | None) -> int | None:
+    """返回命中的第一个语义组的下标；一个都没命中返回 None。关键词不分大小写，子串匹配。"""
+    if not groups or not text:
+        return None
+    low = text.lower()
+    for i, g in enumerate(groups):
+        for kw in (g.get("keywords") or []):
+            if kw and kw.lower() in low:
+                return i
+    return None
+
+
+def group_vector(idx: int, groups: list, dim: int) -> list[float]:
+    base = _group_basis(tuple(g["name"] for g in groups), dim)[idx]
+    noise = [random.gauss(0, 1) for _ in range(dim)]
+    nn = math.sqrt(sum(x * x for x in noise)) or 1.0
+    vec = [b + EMBEDDING_GROUP_JITTER * x / nn for b, x in zip(base, noise)]
+    vn = math.sqrt(sum(x * x for x in vec)) or 1.0
+    return [round(x / vn, 6) for x in vec]
+
+
 def _random_vector(dim: int) -> list[float]:
     vec = [random.gauss(0, 1) for _ in range(dim)]
     norm = math.sqrt(sum(v * v for v in vec)) or 1.0
@@ -959,7 +1009,8 @@ def build_embeddings_response(route: dict, request_body: dict) -> tuple[dict, di
 
     inputs = collect_embedding_inputs(request_body.get("input"))
     fixed = _fixed_vector_from_body(route.get("response_body"))
-    dim = len(fixed) if fixed else resolve_embedding_dim(request_body, resp_model)
+    dim = len(fixed) if fixed else resolve_embedding_dim(request_body, resp_model, route.get("embedding_dim"))
+    groups = route.get("embedding_groups") or []
 
     encoding_format = request_body.get("encoding_format")
     encoding_format = encoding_format if encoding_format in ("float", "base64") else "float"
@@ -972,6 +1023,8 @@ def build_embeddings_response(route: dict, request_body: dict) -> tuple[dict, di
         if sim:
             # 显式指令优先于路由级 random —— SIM 是这次请求里明写的意图，比路由开关更具体
             vec = controlled_vector(sim[0], sim[1], dim)
+        elif not fixed and (gi := match_embedding_group(text, groups)) is not None:
+            vec = group_vector(gi, groups, dim)
         elif fixed:
             vec = fixed
         elif random_mode:

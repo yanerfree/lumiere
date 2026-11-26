@@ -93,6 +93,12 @@ class MockRoute(Base):
     auth_type: Mapped[str] = mapped_column(String(20), nullable=False, default="none", server_default="none")
     auth_config: Mapped[dict | None] = mapped_column(JSONB, nullable=True)
 
+    # 向量接口（/v1/embeddings）：按关键词分组返回相似向量。
+    # [{"name": "退货退款", "keywords": ["退款", "退货"]}, ...]；NULL / 空 = 不分组，走原来的逻辑。
+    embedding_groups: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+    # 路由级向量维度；NULL = 按请求的 dimensions / 模型默认（兜底 1536）
+    embedding_dim: Mapped[int | None] = mapped_column(Integer, nullable=True)
+
     # 统计
     hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

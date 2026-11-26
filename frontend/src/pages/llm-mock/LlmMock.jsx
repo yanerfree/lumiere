@@ -235,13 +235,14 @@ export default function LlmMock() {
       'customPromptTokens', 'customCompletionTokens', 'modelMode', 'customModel', 'responseFormat',
       // 这三个不加进来，开了智能应答保存按钮不会亮，改了等于没改
       'streamMode', 'sseChunkSize', 'smartEnabled', 'smartRole', 'smartBodyMarker',
-      'authType']
+      'authType', 'embeddingDim']
     for (const k of keys) {
       if (routeForm[k] !== originalForm[k]) return true
     }
     if (JSON.stringify(routeForm.toolCalls) !== JSON.stringify(originalForm.toolCalls)) return true
     if (JSON.stringify(routeForm.responseHeaders) !== JSON.stringify(originalForm.responseHeaders)) return true
     if (JSON.stringify(routeForm.authConfig) !== JSON.stringify(originalForm.authConfig)) return true
+    if (JSON.stringify(routeForm.embeddingGroups ?? null) !== JSON.stringify(originalForm.embeddingGroups ?? null)) return true
     return false
   }, [routeForm, originalForm])
 
@@ -297,9 +298,13 @@ export default function LlmMock() {
   // 返回是否保存成功 —— 高级设置抽屉据此决定关不关（失败就别关，改动留着）
   const handleSaveRoute = async () => {
     if (!routeForm) return false
+    // 语义分组：两样都空的行当没填直接丢；只填了一样的，提示补全而不是等后端报 422
+    const groups = (routeForm.embeddingGroups || []).filter(g => (g.name || '').trim() || (g.keywords || []).length)
+    const bad = groups.find(g => !(g.name || '').trim() || !(g.keywords || []).length)
+    if (bad) { message.error('语义分组：每个组都要填组名，并至少加一个关键词'); return false }
     setSaving(true)
     try {
-      await api.put(`/llm-mock/routes/${routeForm.id}`, routeForm)
+      await api.put(`/llm-mock/routes/${routeForm.id}`, { ...routeForm, embeddingGroups: groups.length ? groups : null })
       message.success('已保存')
       await fetchRoutes()
       setOriginalForm({ ...routeForm })
@@ -1167,6 +1172,44 @@ export default function LlmMock() {
           {isEmbedding && responseModeValue !== 'random' && routeForm.responseBody?.trim() && !fixedVector && (
             <Alert type="warning" showIcon style={{ fontSize: 12, marginBottom: 16 }}
               message="响应内容不是数字数组，会被忽略：当前按输入文本确定性生成向量。想固定返回请填 [0.1, 0.2, 0.3] 这样的数组，或清空。" />
+          )}
+
+          {/* 语义分组：按关键词归组，同组回相近向量、不同组回无关向量 */}
+          {isEmbedding && responseModeValue !== 'random' && (
+            <div style={{ marginBottom: 16, padding: '12px 14px', borderRadius: 12, background: 'rgba(14,165,160,0.04)', border: '1px solid rgba(14,165,160,0.15)' }}
+              data-testid="embedding-groups">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
+                <span style={{ fontSize: 13, fontWeight: 600, color: '#1d2129' }}>语义分组</span>
+                <span style={{ fontSize: 11, color: '#86909c' }}>
+                  文本里含某组的任一关键词，就回这一组的固定向量（带极小随机扰动）
+                </span>
+                <span style={{ flex: 1 }} />
+                <span style={{ fontSize: 12, color: '#86909c' }}>向量维度</span>
+                <InputNumber size="small" min={1} max={4096} precision={0} placeholder="1536" style={{ width: 90 }}
+                  disabled={locked} value={routeForm.embeddingDim ?? null} data-testid="embedding-dim"
+                  onChange={v => setRouteForm(f => ({ ...f, embeddingDim: v || null }))} />
+              </div>
+              {(routeForm.embeddingGroups || []).map((g, i) => (
+                <div key={i} style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 6 }}>
+                  <Input size="small" style={{ width: 150 }} placeholder="组名，如 退货退款" maxLength={50}
+                    disabled={locked} value={g.name} data-testid="embedding-group-name"
+                    onChange={e => setRouteForm(f => ({ ...f, embeddingGroups: f.embeddingGroups.map((x, j) => j === i ? { ...x, name: e.target.value } : x) }))} />
+                  <Select size="small" mode="tags" style={{ flex: 1 }} tokenSeparators={[',', '，', '、']}
+                    placeholder="关键词，回车添加，如 退款 退货" disabled={locked} value={g.keywords || []}
+                    onChange={v => setRouteForm(f => ({ ...f, embeddingGroups: f.embeddingGroups.map((x, j) => j === i ? { ...x, keywords: v } : x) }))} />
+                  <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={locked}
+                    onClick={() => setRouteForm(f => ({ ...f, embeddingGroups: f.embeddingGroups.filter((_, j) => j !== i) }))} />
+                </div>
+              ))}
+              <Button size="small" type="dashed" icon={<PlusOutlined />} disabled={locked} data-testid="embedding-group-add"
+                onClick={() => setRouteForm(f => ({ ...f, embeddingGroups: [...(f.embeddingGroups || []), { name: '', keywords: [] }] }))}>
+                添加语义组
+              </Button>
+              <div style={{ fontSize: 11, color: '#a9adb5', marginTop: 8, lineHeight: 1.7 }}>
+                同组两句话相似度稳定在 0.99 左右；不同组接近 0；一句话命中多个组时排在前面的组优先；没命中任何组就按下面原来的方式回。
+                保存时每个组都要有组名和至少一个关键词，组名不能重复。
+              </div>
+            </div>
           )}
 
           {/* SIM 指令说明 —— 语义缓存测试专用。默认按字面相似度生成向量，同义词分数偏低、

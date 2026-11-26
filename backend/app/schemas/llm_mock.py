@@ -3,12 +3,46 @@ from __future__ import annotations
 import uuid
 from datetime import datetime
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from app.schemas.common import BaseSchema
 
 
 # ───── Mock Route Schemas ─────
+
+class EmbeddingGroup(BaseSchema):
+    """向量接口的一个「语义组」：输入里含组内任一关键词，就回这一组的固定向量。"""
+    name: str = Field(min_length=1, max_length=50)
+    keywords: list[str] = Field(min_length=1, max_length=100)
+
+    @field_validator("name", mode="before")
+    @classmethod
+    def _strip_name(cls, v):
+        return v.strip() if isinstance(v, str) else v
+
+    @field_validator("keywords", mode="after")
+    @classmethod
+    def _clean_keywords(cls, v):
+        out = []
+        for k in v:
+            k = (k or "").strip()
+            if k and k not in out:
+                out.append(k)
+        if not out:
+            raise ValueError("每个语义组至少要有一个关键词")
+        return out
+
+
+def _check_groups(groups):
+    if groups is None:
+        return groups
+    if len(groups) > 50:
+        raise ValueError("语义组最多 50 个")
+    names = [g.name for g in groups]
+    if len(set(names)) != len(names):
+        raise ValueError("语义组名称不能重复（名称决定这一组的向量）")
+    return groups
+
 
 class MockRouteCreate(BaseSchema):
     name: str = Field(max_length=100)
@@ -40,6 +74,13 @@ class MockRouteCreate(BaseSchema):
     # 认证：默认 none（不拦）。开了才校验请求头。跟「协议 Mock」同一套，值不做格式校验。
     auth_type: str = Field(default="none")
     auth_config: dict | None = None
+    embedding_groups: list[EmbeddingGroup] | None = None
+    embedding_dim: int | None = Field(default=None, ge=1, le=4096)
+
+    @field_validator("embedding_groups")
+    @classmethod
+    def _groups_ok(cls, v):
+        return _check_groups(v)
 
 
 class MockRouteUpdate(BaseSchema):
@@ -70,6 +111,13 @@ class MockRouteUpdate(BaseSchema):
     smart_body_marker: str | None = Field(default=None, max_length=200)
     auth_type: str | None = None
     auth_config: dict | None = None
+    embedding_groups: list[EmbeddingGroup] | None = None
+    embedding_dim: int | None = Field(default=None, ge=1, le=4096)
+
+    @field_validator("embedding_groups")
+    @classmethod
+    def _groups_ok(cls, v):
+        return _check_groups(v)
 
 
 class MockRouteResponse(BaseSchema):
@@ -109,6 +157,8 @@ class MockRouteResponse(BaseSchema):
     smart_body_marker: str | None
     auth_type: str
     auth_config: dict | None
+    embedding_groups: list[dict] | None = None
+    embedding_dim: int | None = None
     hit_count: int
     last_hit_at: datetime | None
     created_at: datetime

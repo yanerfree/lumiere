@@ -514,6 +514,8 @@ class MockServerManager:
             "smart_body_marker": route.smart_body_marker,
             "auth_type": route.auth_type,
             "auth_config": route.auth_config,
+            "embedding_groups": route.embedding_groups,
+            "embedding_dim": route.embedding_dim,
         }
 
     def _check_auth(self, request: Request, route_dict: dict) -> JSONResponse | None:
