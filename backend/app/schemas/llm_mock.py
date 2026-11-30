@@ -59,10 +59,11 @@ class ContentRule(BaseSchema):
     name: str = Field(default="", max_length=50)
     enabled: bool = True
     scope: Literal["last_user", "system", "all"] = "last_user"
-    type: Literal["keywords", "regex"] = "keywords"
+    type: Literal["keywords", "regex", "intent"] = "keywords"
     keywords: list[str] = Field(default_factory=list, max_length=100)
     pattern: str | None = Field(default=None, max_length=500)
     reply: str = Field(default="", max_length=20000)
+    fallback: str = Field(default="", max_length=20000)   # 意图分类：一个意图都没命中时回什么
     extracts: list[ContentExtract] = Field(default_factory=list)
 
     @field_validator("keywords", mode="after")

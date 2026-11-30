@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import {
-  Button, Space, Input, Select, Tag, Radio, Popconfirm, Tooltip, Badge, Pagination,
+  Button, Space, Input, Select, Tag, Radio, Popconfirm, Tooltip, Badge, Pagination, Dropdown,
   Empty, Typography, InputNumber, Switch, message, Drawer, Alert, Modal, Spin, Collapse
 } from 'antd'
 import {
@@ -61,6 +61,7 @@ const RULE_SCOPE_OPTIONS = [
 const RULE_TYPE_OPTIONS = [
   { value: 'keywords', label: '含任一关键词' },
   { value: 'regex', label: '正则' },
+  { value: 'intent', label: '意图分类（读系统提示词里的意图清单）' },
 ]
 const newRule = () => ({ name: '', enabled: true, scope: 'last_user', type: 'keywords', keywords: [], pattern: '', reply: '', extracts: [] })
 const EXAMPLE_RULES = [
@@ -71,6 +72,8 @@ const EXAMPLE_RULES = [
   { name: '按姓名找编号', enabled: true, scope: 'last_user', type: 'keywords', keywords: ['编号'], pattern: '',
     extracts: [{ var: 'id', keyword: '李四', scope: 'system', pattern: '' }],
     reply: '{"name": "李四", "id": "{{id}}"}' },
+  { name: '意图分类', enabled: true, scope: 'system', type: 'intent', keywords: [], pattern: '', extracts: [],
+    reply: '{"intent_id": "{{id}}"}', fallback: '{"intent_id": "none"}' },
 ]
 
 const NEW_ROUTE_PRESETS = [
@@ -290,9 +293,11 @@ export default function LlmMock() {
     return `http://${window.location.hostname}:${serviceStatus.port}${pathPattern.sample}`
   }, [routeForm, serviceStatus, pathPattern])
 
-  const handleCreateRoute = async () => {
-    const idx = routes.length % NEW_ROUTE_PRESETS.length
-    const tpl = NEW_ROUTE_PRESETS[idx]
+  const handleCreateRoute = async (kind = 'chat') => {
+    // 一条路由只做一种事：对话（文本回复）或向量。要两样都测，各建一条，路径前缀写一样就行
+    const tpl = kind === 'embedding'
+      ? NEW_ROUTE_PRESETS.find(p => p.responseType === 'embedding')
+      : { name: '对话路由', path: '/mock/v1/chat/completions', presetMode: 'normal_text', statusCode: 200, responseType: 'text', finishReason: 'stop', responseBody: 'This is a mock response from the LLM Mock service.' }
     // mock 路径 = 前缀 + 固定尾巴。尾巴（/v1/chat/completions 这种）是标准 API 路径，
     // 动了就匹配不上真实调用，不能改；能变的是前缀。所以新建时默认就随机一个前缀，
     // 两次新建自然不撞。去掉预设自带的 mock* 段，免得叠成 /mock-x/mock-429/…。
@@ -325,8 +330,8 @@ export default function LlmMock() {
     const bad = groups.find(g => !(g.name || '').trim() || !(g.keywords || []).length)
     if (bad) { message.error('语义分组：每个组都要填组名，并至少加一个关键词'); return false }
     // 内容规则：整行都空的当没填丢掉；关键词规则没关键词 / 正则规则没正则，提示补全
-    const ruleList = (routeForm.contentRules || []).filter(r => (r.keywords || []).length || (r.pattern || '').trim() || (r.reply || '').trim() || (r.name || '').trim())
-    const badRule = ruleList.findIndex(r => r.type === 'regex' ? !(r.pattern || '').trim() : !(r.keywords || []).length)
+    const ruleList = (routeForm.contentRules || []).filter(r => r.type === 'intent' || (r.keywords || []).length || (r.pattern || '').trim() || (r.reply || '').trim() || (r.name || '').trim())
+    const badRule = ruleList.findIndex(r => r.type === 'intent' ? false : r.type === 'regex' ? !(r.pattern || '').trim() : !(r.keywords || []).length)
     if (badRule >= 0) { message.error(`第 ${badRule + 1} 条规则：${ruleList[badRule].type === 'regex' ? '请填正则' : '请至少加一个关键词'}`); return false }
     setSaving(true)
     try {
@@ -1271,13 +1276,15 @@ export default function LlmMock() {
                     <div>· 回复里能引用请求里的内容：<code>{'{{1}}'}</code>、<code>{'{{2}}'}</code> 是正则里第 1、2 个括号抓到的片段，
                       <code>{'{{0}}'}</code> 是整个命中的片段，<code>{'{{名字}}'}</code> 是命名括号 <code>(?P&lt;名字&gt;...)</code> 或下面「取值」起的名字。</div>
                     <div>· 「取值」＝<b>按名字找编号</b>：在某段文本里找<b>含某个关键词的那一行</b>，取出这一行里的值（不写取值正则，就取关键词后面第一个带数字的词）。</div>
+                    <div>· 「意图分类」：网关把意图清单写在系统提示词里（每行 <code>- 编号 意图名称（例：关键词1、关键词2）</code>），
+                      这条规则读出清单，用户那句话含哪个意图的关键词就回哪个编号，默认回 <code>{'{"intent_id": "编号"}'}</code>；一个都没命中回 <code>{'{"intent_id": "none"}'}</code>，两句都能改。</div>
                     <div>· 回复可以是普通文字，也可以是 JSON。回复是 JSON 时，引用进来的内容会自动转义，保证仍是合法 JSON；
                       请求带了 <code>response_format: json_schema</code> 也不会报 400，只是日志里会标出「回复是不是合法 JSON」。</div>
                     <div>· 例子：系统提示词里有一行「李四 编号 2048」，用户问「查一下李四的编号」→ 取值：变量 <code>id</code>，在「系统提示词」里找含「李四」的行；
                       回复写 <code>{'{"id": "{{id}}"}'}</code>，就会回 <code>{'{"id": "2048"}'}</code>。</div>
                     <Button size="small" icon={<PlusOutlined />} disabled={locked} style={{ marginTop: 4 }}
                       onClick={() => setRouteForm(f => ({ ...f, contentRules: [...(f.contentRules || []), ...JSON.parse(JSON.stringify(EXAMPLE_RULES))] }))}>
-                      插入 3 条例子规则
+                      插入例子规则
                     </Button>
                   </div>
                 ),
@@ -1317,18 +1324,36 @@ export default function LlmMock() {
 
                     {/* 匹配条件 */}
                     <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
-                      {label('当')}
-                      <Select size="small" style={{ width: 170 }} disabled={locked} value={r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => upd({ scope: v })} />
-                      {label('里')}
-                      <Select size="small" style={{ width: 130 }} disabled={locked} value={r.type || 'keywords'} options={RULE_TYPE_OPTIONS} onChange={v => upd({ type: v })} data-testid="rule-type" />
-                      {(r.type || 'keywords') === 'regex' ? (
-                        <Input size="small" style={{ flex: 1, minWidth: 220, fontFamily: MONO }} placeholder={'正则，如 订单\\s*(\\w+)；括号里抓到的内容，回复里用 {{1}} 引用'} disabled={locked}
-                          value={r.pattern} onChange={e => upd({ pattern: e.target.value })} data-testid="rule-pattern" />
+                      {(r.type || 'keywords') === 'intent' ? (
+                        <>
+                          {label('意图清单写在')}
+                          <Select size="small" style={{ width: 150 }} disabled={locked} value={r.scope || 'system'} options={RULE_SCOPE_OPTIONS.filter(o => o.value !== 'last_user')} onChange={v => upd({ scope: v })} />
+                          <Select size="small" style={{ width: 250 }} disabled={locked} value="intent" options={RULE_TYPE_OPTIONS} data-testid="rule-type"
+                            onChange={v => upd({ type: v, ...(v === 'intent' ? {} : { scope: 'last_user' }) })} />
+                        </>
                       ) : (
-                        <Select size="small" mode="tags" style={{ flex: 1, minWidth: 220 }} tokenSeparators={[',', '，', '、']} disabled={locked}
-                          placeholder="输入关键词，回车添加（含任意一个就命中）" value={r.keywords || []} onChange={v => upd({ keywords: v })} data-testid="rule-keywords" />
+                        <>
+                          {label('当')}
+                          <Select size="small" style={{ width: 170 }} disabled={locked} value={r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => upd({ scope: v })} />
+                          {label('里')}
+                          <Select size="small" style={{ width: 130 }} disabled={locked} value={r.type || 'keywords'} options={RULE_TYPE_OPTIONS.map(o => o.value === 'intent' ? { ...o, label: '意图分类' } : o)}
+                            onChange={v => upd({ type: v, ...(v === 'intent' ? { scope: 'system', reply: r.reply || '{"intent_id": "{{id}}"}', fallback: r.fallback || '{"intent_id": "none"}' } : {}) })} data-testid="rule-type" />
+                          {(r.type || 'keywords') === 'regex' ? (
+                            <Input size="small" style={{ flex: 1, minWidth: 220, fontFamily: MONO }} placeholder={'正则，如 订单\\s*(\\w+)；括号里抓到的内容，回复里用 {{1}} 引用'} disabled={locked}
+                              value={r.pattern} onChange={e => upd({ pattern: e.target.value })} data-testid="rule-pattern" />
+                          ) : (
+                            <Select size="small" mode="tags" style={{ flex: 1, minWidth: 220 }} tokenSeparators={[',', '，', '、']} disabled={locked}
+                              placeholder="输入关键词，回车添加（含任意一个就命中）" value={r.keywords || []} onChange={v => upd({ keywords: v })} data-testid="rule-keywords" />
+                          )}
+                        </>
                       )}
                     </div>
+                    {(r.type || 'keywords') === 'intent' && (
+                      <div style={{ fontSize: 12, color: '#7c5cbf', background: 'rgba(124,92,191,0.05)', borderRadius: 8, padding: '6px 10px', marginBottom: 8, lineHeight: 1.8 }}>
+                        自动读系统提示词里每行「<code>- 编号 意图名称（例：关键词1、关键词2）</code>」；用户那句话里含某个意图的关键词，就回这一行的编号
+                        （<code>{'{{id}}'}</code>），命中词多的优先。请求里没有这种清单时，这条规则不生效，交给下面的规则。
+                      </div>
+                    )}
 
                     {/* 回复内容 */}
                     <div style={{ marginBottom: 4 }}>{label('就回复：')}</div>
@@ -1336,8 +1361,16 @@ export default function LlmMock() {
                       placeholder={'回复内容，可以写文字或 JSON，用 {{1}} {{名字}} 引用请求里的内容'}
                       value={r.reply} onChange={e => upd({ reply: e.target.value })} data-testid="rule-reply" />
 
+                    {(r.type || 'keywords') === 'intent' && (
+                      <>
+                        <div style={{ margin: '8px 0 4px' }}>{label('一个意图都没命中时回复：')}</div>
+                        <TextArea spellCheck={false} autoSize={{ minRows: 1, maxRows: 4 }} disabled={locked} style={{ fontFamily: MONO, fontSize: 12 }}
+                          placeholder={'{"intent_id": "none"}'} value={r.fallback || ''} onChange={e => upd({ fallback: e.target.value })} data-testid="rule-fallback" />
+                      </>
+                    )}
+
                     {/* 取值：按名字找编号 */}
-                    {(r.extracts || []).length > 0 && (
+                    {(r.type || 'keywords') !== 'intent' && (r.extracts || []).length > 0 && (
                       <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(124,92,191,0.05)' }}>
                         <div style={{ fontSize: 12, color: '#7c5cbf', fontWeight: 500, marginBottom: 6 }}>取值（按名字找编号，取到的值在回复里用 {'{{变量名}}'} 引用）</div>
                         {(r.extracts || []).map((ex, k) => {
@@ -1359,10 +1392,10 @@ export default function LlmMock() {
                         })}
                       </div>
                     )}
-                    <Button size="small" type="link" icon={<PlusOutlined />} disabled={locked} style={{ padding: 0, marginTop: 6 }}
+                    {(r.type || 'keywords') !== 'intent' && <Button size="small" type="link" icon={<PlusOutlined />} disabled={locked} style={{ padding: 0, marginTop: 6 }}
                       onClick={() => upd({ extracts: [...(r.extracts || []), { var: '', keyword: '', scope: r.scope || 'last_user', pattern: '' }] })}>
                       添加取值（按名字找编号）
-                    </Button>
+                    </Button>}
                   </div>
                 )
               })}
@@ -1656,6 +1689,9 @@ export default function LlmMock() {
               <span style={{ borderBottom: '1px dotted rgba(0,0,0,0.2)', cursor: 'help' }}>{serviceStatus.totalRequests} 请求</span>
             </Tooltip>
           </span>
+          <Tooltip title="同一个地址既能测对话也能测向量：对话路由（文本回复）和向量路由各建一条，路径前缀写一样就行。一条路由只做一种。没配向量路由时，/v1/embeddings 也会回一个按字面生成的向量（1536 维）兜底。">
+            <Tag color="cyan" style={{ margin: 0, fontSize: 11, cursor: 'help' }} data-testid="llm-dual-hint">对话 + 向量共用此地址</Tag>
+          </Tooltip>
         </div>
         <Space size={8}>
           <Button size="small" icon={<QuestionCircleOutlined />} onClick={() => setHelpOpen(true)}>使用说明</Button>
@@ -1688,9 +1724,17 @@ export default function LlmMock() {
             display: 'flex', justifyContent: 'space-between', alignItems: 'center',
           }}>
             <span style={{ fontWeight: 600, fontSize: 13, color: '#1d2129' }}>路由</span>
-            <Tooltip title="新建路由">
-              <Button type="primary" ghost icon={<PlusOutlined />} size="small" onClick={handleCreateRoute} />
-            </Tooltip>
+            <Dropdown trigger={['click']} menu={{
+              items: [
+                { key: 'chat', label: '新建对话路由（文本回复）' },
+                { key: 'embedding', label: '新建向量路由（/v1/embeddings）' },
+              ],
+              onClick: ({ key }) => handleCreateRoute(key),
+            }}>
+              <Tooltip title="新建路由：对话或向量，一条路由只做一种">
+                <Button type="primary" ghost icon={<PlusOutlined />} size="small" data-testid="llm-route-new" />
+              </Tooltip>
+            </Dropdown>
           </div>
           <div style={{ padding: '8px 10px 0' }}>
             <Input allowClear size="small" prefix={<SearchOutlined style={{ color: '#c9cdd4' }} />}
@@ -2074,6 +2118,21 @@ export default function LlmMock() {
               把它填成被测网关的上游地址即可。左侧每一条就是一个「路由」，
               名字下面那行灰字写着<b>这条是拿来测什么的</b>。
             </p>
+          </div>
+
+          <div style={{ marginBottom: 18 }}>
+            <div style={{ fontWeight: 600, fontSize: 14, color: '#1d2129', marginBottom: 6 }}>同一个地址，对话和向量都能测</div>
+            <p style={{ margin: 0 }}>
+              被测网关的「对话」和「向量（embedding）」可以指到<b>同一个地址</b>。做法：
+              点路由列表右上角「＋」，选「新建对话路由」和「新建向量路由」各建一条，路径前缀写成一样
+              （比如 <code style={{ fontFamily: MONO }}>/mock/demo/v1/chat/completions</code> 和
+              <code style={{ fontFamily: MONO }}>/mock/demo/v1/embeddings</code>）。<b>一条路由只做一种</b>，不能同时配对话和向量。
+            </p>
+            <ul style={{ margin: '6px 0 0', paddingLeft: 18 }}>
+              <li>对话路由：可以配「按内容规则回复」——看请求内容回不同的话；也能做「意图分类」，按系统提示词里的意图清单回编号。</li>
+              <li>向量路由：可以配「语义分组」——含同一组关键词的两句话向量相近，不同组的向量不相关；还能配向量维度（默认 1536）。</li>
+              <li>没建向量路由也不会 404：<code style={{ fontFamily: MONO }}>/v1/embeddings</code> 结尾的请求会由内置兜底回一个按字面生成的向量，只是没有分组效果。</li>
+            </ul>
           </div>
 
           <div style={{ marginBottom: 18 }}>

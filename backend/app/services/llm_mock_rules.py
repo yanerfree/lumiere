@@ -23,7 +23,9 @@ MAX_RULES = 50
 MAX_EXTRACTS = 10
 MAX_SCAN_CHARS = 200_000          # 请求文本太长时只扫前面这么多，免得一条超长请求拖死正则
 SCOPES = ("last_user", "system", "all")
-TYPES = ("keywords", "regex")
+TYPES = ("keywords", "regex", "intent")
+DEFAULT_INTENT_REPLY = '{"intent_id": "{{id}}"}'
+DEFAULT_INTENT_FALLBACK = '{"intent_id": "none"}'
 VAR_NAME_RE = re.compile(r"^[A-Za-z_一-鿿][A-Za-z0-9_一-鿿]*$")
 _PLACEHOLDER_RE = re.compile(r"\{\{\s*([^{}\s]+)\s*\}\}")
 # 「按名字找编号」没写取值规则时的默认取法：关键词后面第一个带数字的词（A1024、10086、ORD-2024-001 都算）
@@ -120,6 +122,50 @@ def _extract(ex: dict, request_body: dict, default_scope: str) -> str:
     return ""
 
 
+# ───── 意图分类 ─────
+# 场景：网关把「意图清单」写在系统提示词里，让模型从中挑一个编号回来，期望回 {"intent_id": "<编号>"}。
+# 清单每行长这样（- 开头，也认 * 和 •）：
+#     - <编号> <意图名称>（例：关键词1、关键词2）        编号和名称之间空格 / 冒号 / 顿号都行
+# 用户那句话里含某个意图的关键词（名称里的、括号里「例：」后面的）→ 回这一行的编号。
+# 关键词匹配到好几个意图时，命中词多的赢，一样多取清单里靠前的。
+_INTENT_LINE_RE = re.compile(r"^\s*[-*•]\s*(?P<id>[A-Za-z0-9_.\-]+|[^\s:：、，,（(]+)\s*[:：、，,]?\s*(?P<rest>.*)$")
+_KW_SPLIT_RE = re.compile(r"[、，,；;/／|｜\n]+|\s+或\s+|\s+和\s+")
+MIN_INTENT_KEYWORD_LEN = 2
+
+
+def parse_intents(text: str) -> list[dict]:
+    """从系统提示词里读出意图清单：[{id, name, keywords}]。读不出来返回空列表。"""
+    intents = []
+    for line in (text or "").splitlines():
+        m = _INTENT_LINE_RE.match(line)
+        if not m:
+            continue
+        rest = (m.group("rest") or "").strip()
+        if not rest:
+            continue
+        pm = re.search(r"[（(](.*)[）)]\s*$", rest)
+        desc = pm.group(1) if pm else ""
+        name = (rest[:pm.start()] if pm else rest).strip()
+        desc = re.sub(r"^\s*(例如|例|比如|如)\s*[:：]?\s*", "", desc)
+        kws = []
+        for chunk in [name] + _KW_SPLIT_RE.split(desc):
+            k = chunk.strip().strip("「」『』\"'“”‘’").strip()
+            if len(k) >= MIN_INTENT_KEYWORD_LEN and k.lower() not in [x.lower() for x in kws]:
+                kws.append(k)
+        intents.append({"id": m.group("id"), "name": name, "keywords": kws})
+    return intents
+
+
+def match_intent(user_text: str, intents: list[dict]) -> tuple[dict, str] | None:
+    low = (user_text or "").lower()
+    best, best_hits, best_kw = None, 0, ""
+    for it in intents:
+        hits = [k for k in it["keywords"] if k.lower() in low]
+        if len(hits) > best_hits:
+            best, best_hits, best_kw = it, len(hits), max(hits, key=len)
+    return (best, best_kw) if best else None
+
+
 # ───── 渲染回复 ─────
 
 def render_reply(template: str, variables: dict) -> str:
@@ -155,6 +201,33 @@ def apply_content_rules(route: dict, request_body: dict) -> tuple[dict, dict]:
     for idx, rule in enumerate(rules):
         if rule.get("enabled") is False:
             continue
+        if rule.get("type") == "intent":
+            intents = parse_intents(scope_text(request_body, rule.get("scope") or "system"))
+            if not intents:
+                continue   # 请求里压根没有意图清单：这条规则不适用，让后面的规则 / 默认回复去处理
+            hit = match_intent(scope_text(request_body, "last_user"), intents)
+            if hit:
+                it, kw = hit
+                variables = {"0": kw, "id": it["id"], "name": it["name"]}
+                reply = render_reply(rule.get("reply") or DEFAULT_INTENT_REPLY, variables)
+            else:
+                variables = {"id": "none"}
+                reply = render_reply(rule.get("fallback") or DEFAULT_INTENT_FALLBACK, variables)
+            eff = dict(route)
+            eff["response_mode"] = "default"
+            eff["response_body"] = reply
+            meta = {"contentRule": {
+                "hit": True, "index": idx + 1, "name": rule.get("name") or "", "type": "intent",
+                "scope": rule.get("scope") or "system", "intentCount": len(intents), "noIntentMatched": not hit,
+                "vars": {k: str(v)[:80] for k, v in variables.items()},
+            }}
+            if wants_json(request_body):
+                try:
+                    json.loads(reply)
+                    meta["contentRule"]["jsonValid"] = True
+                except (json.JSONDecodeError, TypeError):
+                    meta["contentRule"]["jsonValid"] = False
+            return eff, meta
         variables = _match(rule, scope_text(request_body, rule.get("scope") or "last_user"))
         if variables is None:
             continue
@@ -189,7 +262,9 @@ def validate_rules(rules: list[dict]) -> None:
         raise ValueError(f"规则最多 {MAX_RULES} 条")
     for i, r in enumerate(rules, start=1):
         tag = f"第 {i} 条规则"
-        if r.get("type") == "regex":
+        if r.get("type") == "intent":
+            pass   # 意图分类不需要关键词 / 正则：清单在请求的系统提示词里
+        elif r.get("type") == "regex":
             p = (r.get("pattern") or "").strip()
             if not p:
                 raise ValueError(f"{tag}：正则不能为空")

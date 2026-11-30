@@ -122,3 +122,63 @@ def test_保存时校验():
     with pytest.raises(ValueError, match="变量名"):
         rules.validate_rules([{"type": "keywords", "keywords": ["a"], "extracts": [{"var": "1x", "keyword": "k"}]}])
     rules.validate_rules([{"type": "regex", "pattern": r"(\d+)"}])   # 合法的不报
+
+
+# ───── 意图分类 ─────
+SYSTEM_INTENTS = """你是意图分类器，只回编号。可选意图：
+- refund 退货退款（例：退货、退款、尺码不对、不想要）
+- invoice 开具发票（例：发票、抬头、税号）
+- chore 做家务（例：洗衣服、扫地、拖地）
+请输出 JSON：{"intent_id": "<编号>"}
+"""
+
+
+def _intent_route(**kw):
+    return _route([{"type": "intent", "scope": "system", **kw}])
+
+
+def test_意图分类_按用户那句话里的关键词回编号():
+    cases = [
+        ("我想退货，尺码不对", "refund"),
+        ("帮我开张发票，要抬头和税号", "invoice"),
+        ("今天要洗衣服还要扫地", "chore"),
+    ]
+    for user, want in cases:
+        text, meta = _reply(_intent_route(), _req(user, system=SYSTEM_INTENTS))
+        assert json.loads(text) == {"intent_id": want}, (user, text)
+        assert meta["hit"] and meta["type"] == "intent"
+
+
+def test_意图分类_一个都没命中回none_格式固定():
+    text, meta = _reply(_intent_route(), _req("明天天气怎么样", system=SYSTEM_INTENTS))
+    assert json.loads(text) == {"intent_id": "none"} and meta["noIntentMatched"] is True
+
+
+def test_意图分类_命中词多的赢_一样多取靠前():
+    req = _req("尺码不对想退款，顺便问下发票", system=SYSTEM_INTENTS)
+    assert json.loads(_reply(_intent_route(), req)[0])["intent_id"] == "refund"   # 退款+尺码不对 2 个 > 发票 1 个
+    req2 = _req("退货还要发票", system=SYSTEM_INTENTS)
+    assert json.loads(_reply(_intent_route(), req2)[0])["intent_id"] == "refund"  # 各 1 个，靠前的赢
+
+
+def test_意图分类_自定义回复和没命中回复_带json_schema不报错():
+    r = _intent_route(reply='{"intent_id": "{{id}}", "name": "{{name}}"}', fallback='{"intent_id": "other"}')
+    schema = {"response_format": {"type": "json_schema", "json_schema": {"name": "x", "schema": {"type": "object"}}}}
+    text, meta = _reply(r, _req("我要开发票", system=SYSTEM_INTENTS, **schema))
+    assert json.loads(text) == {"intent_id": "invoice", "name": "开具发票"} and meta["jsonValid"] is True
+    text, _ = _reply(r, _req("今天天气", system=SYSTEM_INTENTS, **schema))
+    assert json.loads(text) == {"intent_id": "other"}
+
+
+def test_意图分类_请求里没有意图清单就不适用_交给后面的规则():
+    r = _route([
+        {"type": "intent", "scope": "system"},
+        {"type": "keywords", "keywords": ["你好"], "reply": "嗨"},
+    ])
+    assert _reply(r, _req("你好", system="你是客服"))[0] == "嗨"
+
+
+def test_意图清单的几种写法():
+    got = rules.parse_intents("- 1：退货（例：退款、退货）\n* A2 开票 (例如：发票)\n• x3 洗衣\n不是清单的一行\n- 单独编号")
+    assert [g["id"] for g in got] == ["1", "A2", "x3"]
+    assert "退款" in got[0]["keywords"] and "发票" in got[1]["keywords"] and "洗衣" in got[2]["keywords"]
