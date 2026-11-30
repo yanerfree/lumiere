@@ -1288,50 +1288,78 @@ export default function LlmMock() {
                   const next = [...f.contentRules]; const [m] = next.splice(i, 1); next.splice(i + d, 0, m)
                   return { ...f, contentRules: next }
                 })
+                const label = (t) => <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap', flexShrink: 0 }}>{t}</span>
+                const off = r.enabled === false
                 return (
-                  <div key={i} data-testid="content-rule" style={{ marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: '#fff', border: '1px solid rgba(0,0,0,0.06)', opacity: r.enabled === false ? 0.55 : 1 }}>
-                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
-                      <Tag color="purple" style={{ margin: 0 }}>{i + 1}</Tag>
-                      <Input size="small" style={{ width: 130 }} placeholder="规则名（选填）" maxLength={50} disabled={locked}
-                        value={r.name} onChange={e => upd({ name: e.target.value })} />
-                      <span style={{ fontSize: 12, color: '#86909c' }}>看</span>
-                      <Select size="small" style={{ width: 150 }} disabled={locked} value={r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => upd({ scope: v })} />
-                      <Select size="small" style={{ width: 120 }} disabled={locked} value={r.type || 'keywords'} options={RULE_TYPE_OPTIONS} onChange={v => upd({ type: v })} data-testid="rule-type" />
-                      <span style={{ flex: 1 }} />
-                      <Tooltip title={r.enabled === false ? '已停用，点一下启用' : '启用中'}>
-                        <Switch size="small" disabled={locked} checked={r.enabled !== false} onChange={v => upd({ enabled: v })} />
+                  <div key={i} data-testid="content-rule" style={{
+                    marginBottom: 12, padding: '12px 14px', borderRadius: 12, background: '#fff',
+                    border: '1px solid rgba(124,92,191,0.14)', borderLeft: `4px solid ${off ? '#d9dce1' : '#7c5cbf'}`,
+                    boxShadow: '0 1px 4px rgba(124,92,191,0.06)', opacity: off ? 0.6 : 1,
+                  }}>
+                    {/* 第一行：序号 + 规则名 + 启停 / 调序 / 删除 */}
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', marginBottom: 10 }}>
+                      <span style={{
+                        width: 22, height: 22, borderRadius: '50%', background: off ? '#d9dce1' : '#7c5cbf', color: '#fff',
+                        fontSize: 12, fontWeight: 600, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0,
+                      }}>{i + 1}</span>
+                      <Input size="small" style={{ flex: 1, minWidth: 140, fontWeight: 500 }} placeholder="规则名（选填，方便自己认）" maxLength={50} disabled={locked}
+                        value={r.name} onChange={e => upd({ name: e.target.value })} variant="borderless" />
+                      <Tooltip title={off ? '已停用，点一下启用' : '启用中，点一下停用'}>
+                        <Switch size="small" disabled={locked} checked={!off} onChange={v => upd({ enabled: v })} />
                       </Tooltip>
-                      <Button size="small" type="text" icon={<UpOutlined />} disabled={locked || i === 0} onClick={() => move(-1)} />
-                      <Button size="small" type="text" icon={<DownOutlined />} disabled={locked || i === arr.length - 1} onClick={() => move(1)} />
-                      <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={locked}
-                        onClick={() => setRouteForm(f => ({ ...f, contentRules: f.contentRules.filter((_, j) => j !== i) }))} />
+                      <Tooltip title="上移"><Button size="small" type="text" icon={<UpOutlined />} disabled={locked || i === 0} onClick={() => move(-1)} /></Tooltip>
+                      <Tooltip title="下移"><Button size="small" type="text" icon={<DownOutlined />} disabled={locked || i === arr.length - 1} onClick={() => move(1)} /></Tooltip>
+                      <Tooltip title="删除这条规则">
+                        <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={locked}
+                          onClick={() => setRouteForm(f => ({ ...f, contentRules: f.contentRules.filter((_, j) => j !== i) }))} />
+                      </Tooltip>
                     </div>
-                    {(r.type || 'keywords') === 'regex'
-                      ? <Input size="small" style={{ fontFamily: MONO, marginBottom: 6 }} placeholder={'正则，如 订单\\s*(\\w+) —— 括号里抓到的内容可在回复里用 {{1}} 引用'} disabled={locked}
+
+                    {/* 匹配条件 */}
+                    <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: 8 }}>
+                      {label('当')}
+                      <Select size="small" style={{ width: 170 }} disabled={locked} value={r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => upd({ scope: v })} />
+                      {label('里')}
+                      <Select size="small" style={{ width: 130 }} disabled={locked} value={r.type || 'keywords'} options={RULE_TYPE_OPTIONS} onChange={v => upd({ type: v })} data-testid="rule-type" />
+                      {(r.type || 'keywords') === 'regex' ? (
+                        <Input size="small" style={{ flex: 1, minWidth: 220, fontFamily: MONO }} placeholder={'正则，如 订单\\s*(\\w+)；括号里抓到的内容，回复里用 {{1}} 引用'} disabled={locked}
                           value={r.pattern} onChange={e => upd({ pattern: e.target.value })} data-testid="rule-pattern" />
-                      : <Select size="small" mode="tags" style={{ width: '100%', marginBottom: 6 }} tokenSeparators={[',', '，', '、']} disabled={locked}
-                          placeholder="关键词，回车添加（含任意一个就命中）" value={r.keywords || []} onChange={v => upd({ keywords: v })} data-testid="rule-keywords" />}
+                      ) : (
+                        <Select size="small" mode="tags" style={{ flex: 1, minWidth: 220 }} tokenSeparators={[',', '，', '、']} disabled={locked}
+                          placeholder="输入关键词，回车添加（含任意一个就命中）" value={r.keywords || []} onChange={v => upd({ keywords: v })} data-testid="rule-keywords" />
+                      )}
+                    </div>
+
+                    {/* 回复内容 */}
+                    <div style={{ marginBottom: 4 }}>{label('就回复：')}</div>
                     <TextArea spellCheck={false} autoSize={{ minRows: 2, maxRows: 8 }} disabled={locked} style={{ fontFamily: MONO, fontSize: 12 }}
                       placeholder={'回复内容，可以写文字或 JSON，用 {{1}} {{名字}} 引用请求里的内容'}
                       value={r.reply} onChange={e => upd({ reply: e.target.value })} data-testid="rule-reply" />
-                    {(r.extracts || []).map((ex, k) => {
-                      const updEx = (patch) => upd({ extracts: r.extracts.map((x, j) => j === k ? { ...x, ...patch } : x) })
-                      return (
-                        <div key={k} style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
-                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>取值</span>
-                          <Input size="small" style={{ width: 80 }} placeholder="变量名" disabled={locked} value={ex.var} onChange={e => updEx({ var: e.target.value })} />
-                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>在</span>
-                          <Select size="small" style={{ width: 130 }} disabled={locked} value={ex.scope || r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => updEx({ scope: v })} />
-                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>里找含</span>
-                          <Input size="small" style={{ width: 110 }} placeholder="关键词，如 李四" disabled={locked} value={ex.keyword} onChange={e => updEx({ keyword: e.target.value })} />
-                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>的那一行，取</span>
-                          <Input size="small" style={{ flex: 1, fontFamily: MONO }} placeholder="取值正则（选填，不填取后面第一个带数字的词）" disabled={locked} value={ex.pattern || ''} onChange={e => updEx({ pattern: e.target.value })} />
-                          <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={locked}
-                            onClick={() => upd({ extracts: r.extracts.filter((_, j) => j !== k) })} />
-                        </div>
-                      )
-                    })}
-                    <Button size="small" type="link" icon={<PlusOutlined />} disabled={locked} style={{ padding: 0, marginTop: 4 }}
+
+                    {/* 取值：按名字找编号 */}
+                    {(r.extracts || []).length > 0 && (
+                      <div style={{ marginTop: 10, padding: '8px 10px', borderRadius: 8, background: 'rgba(124,92,191,0.05)' }}>
+                        <div style={{ fontSize: 12, color: '#7c5cbf', fontWeight: 500, marginBottom: 6 }}>取值（按名字找编号，取到的值在回复里用 {'{{变量名}}'} 引用）</div>
+                        {(r.extracts || []).map((ex, k) => {
+                          const updEx = (patch) => upd({ extracts: r.extracts.map((x, j) => j === k ? { ...x, ...patch } : x) })
+                          return (
+                            <div key={k} style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginBottom: k === r.extracts.length - 1 ? 0 : 6 }}>
+                              {label('变量')}
+                              <Input size="small" style={{ width: 90 }} placeholder="如 id" disabled={locked} value={ex.var} onChange={e => updEx({ var: e.target.value })} />
+                              {label('在')}
+                              <Select size="small" style={{ width: 150 }} disabled={locked} value={ex.scope || r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => updEx({ scope: v })} />
+                              {label('里找含')}
+                              <Input size="small" style={{ width: 120 }} placeholder="如 李四" disabled={locked} value={ex.keyword} onChange={e => updEx({ keyword: e.target.value })} />
+                              {label('的那一行，取')}
+                              <Input size="small" style={{ flex: 1, minWidth: 200, fontFamily: MONO }} placeholder="取值正则（选填；不填取后面第一个带数字的词）" disabled={locked} value={ex.pattern || ''} onChange={e => updEx({ pattern: e.target.value })} />
+                              <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={locked}
+                                onClick={() => upd({ extracts: r.extracts.filter((_, j) => j !== k) })} />
+                            </div>
+                          )
+                        })}
+                      </div>
+                    )}
+                    <Button size="small" type="link" icon={<PlusOutlined />} disabled={locked} style={{ padding: 0, marginTop: 6 }}
                       onClick={() => upd({ extracts: [...(r.extracts || []), { var: '', keyword: '', scope: r.scope || 'last_user', pattern: '' }] })}>
                       添加取值（按名字找编号）
                     </Button>
