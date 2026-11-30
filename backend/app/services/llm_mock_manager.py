@@ -16,6 +16,7 @@ from starlette.middleware.cors import CORSMiddleware
 from app.deps.db import async_session_factory
 from app.services import llm_mock_engine as engine
 from app.services import llm_mock_service as svc
+from app.services import llm_mock_rules as rules
 from app.services import llm_mock_smart as smart
 
 logger = logging.getLogger("llm_mock")
@@ -338,6 +339,11 @@ class MockServerManager:
         # 会一律当成 chat.completion，客户端 SDK 认形状不认内容，形状不对报的错跟网关自己的 bug 长得一样。
         shape = route_dict.get("_smart_shape") or smart.detect_shape(path)
         is_embeddings = engine.is_embeddings_route(route_dict, path)
+        # 按内容规则回复：只管「文本回复」的对话路由；智能应答接管时、向量、报错、工具调用/拒答都不介入。
+        # 没命中就原样往下走（老路由不受影响）；命中就把回复换成规则渲染出来的那段。
+        if (not smart_meta and not is_embeddings and route_dict.get("content_rules")
+                and route_dict["status_code"] < 400 and (route_dict.get("response_type") or "text") == "text"):
+            route_dict, smart_meta = rules.apply_content_rules(route_dict, request_body)
         # embeddings 没有流式、错误响应也不走流式，这两条压过 stream_mode
         if is_embeddings or route_dict["status_code"] >= 400:
             is_stream = False
@@ -516,6 +522,7 @@ class MockServerManager:
             "auth_config": route.auth_config,
             "embedding_groups": route.embedding_groups,
             "embedding_dim": route.embedding_dim,
+            "content_rules": route.content_rules,
         }
 
     def _check_auth(self, request: Request, route_dict: dict) -> JSONResponse | None:

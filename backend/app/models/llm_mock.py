@@ -99,6 +99,9 @@ class MockRoute(Base):
     # 路由级向量维度；NULL = 按请求的 dimensions / 模型默认（兜底 1536）
     embedding_dim: Mapped[int | None] = mapped_column(Integer, nullable=True)
 
+    # 对话类路由：按请求内容匹配的回复规则（按顺序、第一条命中的生效；NULL/空 = 不启用）。结构见 llm_mock_rules.py
+    content_rules: Mapped[list | None] = mapped_column(JSONB, nullable=True)
+
     # 统计
     hit_count: Mapped[int] = mapped_column(Integer, nullable=False, default=0)
     last_hit_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)

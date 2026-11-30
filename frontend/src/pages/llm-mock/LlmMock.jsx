@@ -1,7 +1,7 @@
 import { useState, useEffect, useRef, useMemo, useCallback } from 'react'
 import {
   Button, Space, Input, Select, Tag, Radio, Popconfirm, Tooltip, Badge, Pagination,
-  Empty, Typography, InputNumber, Switch, message, Drawer, Alert, Modal, Spin
+  Empty, Typography, InputNumber, Switch, message, Drawer, Alert, Modal, Spin, Collapse
 } from 'antd'
 import {
   PlusOutlined, DeleteOutlined, SaveOutlined, PlayCircleOutlined, PauseCircleOutlined,
@@ -9,7 +9,7 @@ import {
   LockOutlined, LockFilled, UnlockOutlined, HolderOutlined,
   SettingOutlined, CheckOutlined, SendOutlined, LinkOutlined, StarOutlined,
   InfoCircleOutlined, QuestionCircleOutlined, AppstoreOutlined,
-  DownOutlined, RightOutlined, SearchOutlined
+  DownOutlined, RightOutlined, SearchOutlined, UpOutlined
 } from '@ant-design/icons'
 import { api } from '../../utils/request'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -51,6 +51,27 @@ const STATUS_COLOR = (sc) => {
 
 const MODE_LABELS = { default: '默认响应', random: '随机响应', custom: '自定义' }
 const MODE_COLORS = { default: 'default', random: 'purple', custom: 'cyan' }
+
+// 「按内容规则回复」
+const RULE_SCOPE_OPTIONS = [
+  { value: 'last_user', label: '最后一条用户消息' },
+  { value: 'system', label: '系统提示词' },
+  { value: 'all', label: '全部消息' },
+]
+const RULE_TYPE_OPTIONS = [
+  { value: 'keywords', label: '含任一关键词' },
+  { value: 'regex', label: '正则' },
+]
+const newRule = () => ({ name: '', enabled: true, scope: 'last_user', type: 'keywords', keywords: [], pattern: '', reply: '', extracts: [] })
+const EXAMPLE_RULES = [
+  { name: '退款', enabled: true, scope: 'last_user', type: 'keywords', keywords: ['退款', '退货'], pattern: '', extracts: [],
+    reply: '好的，已为您登记退货退款，预计 3 个工作日内处理。' },
+  { name: '查订单物流', enabled: true, scope: 'last_user', type: 'regex', keywords: [], pattern: '订单\\s*(\\w+)', extracts: [],
+    reply: '订单 {{1}} 已发货，预计明天送达。' },
+  { name: '按姓名找编号', enabled: true, scope: 'last_user', type: 'keywords', keywords: ['编号'], pattern: '',
+    extracts: [{ var: 'id', keyword: '李四', scope: 'system', pattern: '' }],
+    reply: '{"name": "李四", "id": "{{id}}"}' },
+]
 
 const NEW_ROUTE_PRESETS = [
   { name: '429 限频', path: '/mock-429/v1/chat/completions', presetMode: 'error_429_rpm', statusCode: 429, responseType: 'text', finishReason: 'stop', responseBody: 'Rate limit reached for gpt-4o on requests per min (RPM): Limit 500, Used 500, Requested 1.' },
@@ -242,6 +263,7 @@ export default function LlmMock() {
     if (JSON.stringify(routeForm.toolCalls) !== JSON.stringify(originalForm.toolCalls)) return true
     if (JSON.stringify(routeForm.responseHeaders) !== JSON.stringify(originalForm.responseHeaders)) return true
     if (JSON.stringify(routeForm.authConfig) !== JSON.stringify(originalForm.authConfig)) return true
+    if (JSON.stringify(routeForm.contentRules ?? null) !== JSON.stringify(originalForm.contentRules ?? null)) return true
     if (JSON.stringify(routeForm.embeddingGroups ?? null) !== JSON.stringify(originalForm.embeddingGroups ?? null)) return true
     return false
   }, [routeForm, originalForm])
@@ -302,9 +324,13 @@ export default function LlmMock() {
     const groups = (routeForm.embeddingGroups || []).filter(g => (g.name || '').trim() || (g.keywords || []).length)
     const bad = groups.find(g => !(g.name || '').trim() || !(g.keywords || []).length)
     if (bad) { message.error('语义分组：每个组都要填组名，并至少加一个关键词'); return false }
+    // 内容规则：整行都空的当没填丢掉；关键词规则没关键词 / 正则规则没正则，提示补全
+    const ruleList = (routeForm.contentRules || []).filter(r => (r.keywords || []).length || (r.pattern || '').trim() || (r.reply || '').trim() || (r.name || '').trim())
+    const badRule = ruleList.findIndex(r => r.type === 'regex' ? !(r.pattern || '').trim() : !(r.keywords || []).length)
+    if (badRule >= 0) { message.error(`第 ${badRule + 1} 条规则：${ruleList[badRule].type === 'regex' ? '请填正则' : '请至少加一个关键词'}`); return false }
     setSaving(true)
     try {
-      await api.put(`/llm-mock/routes/${routeForm.id}`, { ...routeForm, embeddingGroups: groups.length ? groups : null })
+      await api.put(`/llm-mock/routes/${routeForm.id}`, { ...routeForm, embeddingGroups: groups.length ? groups : null, contentRules: ruleList.length ? ruleList : null })
       message.success('已保存')
       await fetchRoutes()
       setOriginalForm({ ...routeForm })
@@ -1228,6 +1254,97 @@ export default function LlmMock() {
               } />
           )}
 
+          {/* 按内容规则回复：对话类路由看懂请求内容，再按规则生成回答 */}
+          {!isEmbedding && !smartOn && (routeForm.responseType || 'text') === 'text' && (
+            <div style={{ marginBottom: 16, padding: '12px 14px', borderRadius: 12, background: 'rgba(124,92,191,0.04)', border: '1px solid rgba(124,92,191,0.15)' }}
+              data-testid="content-rules">
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 }}>
+                <span style={{ fontSize: 13, fontWeight: 600, color: '#1d2129' }}>按内容规则回复</span>
+                <span style={{ fontSize: 11, color: '#86909c' }}>请求内容命中哪条规则就回哪条；一条都没命中，照下面原来的方式回</span>
+              </div>
+              <Collapse ghost size="small" style={{ marginBottom: 6 }} items={[{
+                key: 'help', label: <span style={{ fontSize: 12, color: '#7c5cbf' }}>怎么配？（点开看说明和例子）</span>,
+                children: (
+                  <div style={{ fontSize: 12, lineHeight: 1.9, color: '#4e5969' }}>
+                    <div>· 规则<b>按从上到下</b>匹配，<b>第一条命中的生效</b>；用右边的上下箭头调顺序。</div>
+                    <div>· 「看」选看哪一段：最后一条用户消息 / 系统提示词 / 全部消息。匹配方式：含任一关键词，或正则。</div>
+                    <div>· 回复里能引用请求里的内容：<code>{'{{1}}'}</code>、<code>{'{{2}}'}</code> 是正则里第 1、2 个括号抓到的片段，
+                      <code>{'{{0}}'}</code> 是整个命中的片段，<code>{'{{名字}}'}</code> 是命名括号 <code>(?P&lt;名字&gt;...)</code> 或下面「取值」起的名字。</div>
+                    <div>· 「取值」＝<b>按名字找编号</b>：在某段文本里找<b>含某个关键词的那一行</b>，取出这一行里的值（不写取值正则，就取关键词后面第一个带数字的词）。</div>
+                    <div>· 回复可以是普通文字，也可以是 JSON。回复是 JSON 时，引用进来的内容会自动转义，保证仍是合法 JSON；
+                      请求带了 <code>response_format: json_schema</code> 也不会报 400，只是日志里会标出「回复是不是合法 JSON」。</div>
+                    <div>· 例子：系统提示词里有一行「李四 编号 2048」，用户问「查一下李四的编号」→ 取值：变量 <code>id</code>，在「系统提示词」里找含「李四」的行；
+                      回复写 <code>{'{"id": "{{id}}"}'}</code>，就会回 <code>{'{"id": "2048"}'}</code>。</div>
+                    <Button size="small" icon={<PlusOutlined />} disabled={locked} style={{ marginTop: 4 }}
+                      onClick={() => setRouteForm(f => ({ ...f, contentRules: [...(f.contentRules || []), ...JSON.parse(JSON.stringify(EXAMPLE_RULES))] }))}>
+                      插入 3 条例子规则
+                    </Button>
+                  </div>
+                ),
+              }]} />
+              {(routeForm.contentRules || []).map((r, i, arr) => {
+                const upd = (patch) => setRouteForm(f => ({ ...f, contentRules: f.contentRules.map((x, j) => j === i ? { ...x, ...patch } : x) }))
+                const move = (d) => setRouteForm(f => {
+                  const next = [...f.contentRules]; const [m] = next.splice(i, 1); next.splice(i + d, 0, m)
+                  return { ...f, contentRules: next }
+                })
+                return (
+                  <div key={i} data-testid="content-rule" style={{ marginBottom: 8, padding: '8px 10px', borderRadius: 10, background: '#fff', border: '1px solid rgba(0,0,0,0.06)', opacity: r.enabled === false ? 0.55 : 1 }}>
+                    <div style={{ display: 'flex', gap: 6, alignItems: 'center', marginBottom: 6 }}>
+                      <Tag color="purple" style={{ margin: 0 }}>{i + 1}</Tag>
+                      <Input size="small" style={{ width: 130 }} placeholder="规则名（选填）" maxLength={50} disabled={locked}
+                        value={r.name} onChange={e => upd({ name: e.target.value })} />
+                      <span style={{ fontSize: 12, color: '#86909c' }}>看</span>
+                      <Select size="small" style={{ width: 150 }} disabled={locked} value={r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => upd({ scope: v })} />
+                      <Select size="small" style={{ width: 120 }} disabled={locked} value={r.type || 'keywords'} options={RULE_TYPE_OPTIONS} onChange={v => upd({ type: v })} data-testid="rule-type" />
+                      <span style={{ flex: 1 }} />
+                      <Tooltip title={r.enabled === false ? '已停用，点一下启用' : '启用中'}>
+                        <Switch size="small" disabled={locked} checked={r.enabled !== false} onChange={v => upd({ enabled: v })} />
+                      </Tooltip>
+                      <Button size="small" type="text" icon={<UpOutlined />} disabled={locked || i === 0} onClick={() => move(-1)} />
+                      <Button size="small" type="text" icon={<DownOutlined />} disabled={locked || i === arr.length - 1} onClick={() => move(1)} />
+                      <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={locked}
+                        onClick={() => setRouteForm(f => ({ ...f, contentRules: f.contentRules.filter((_, j) => j !== i) }))} />
+                    </div>
+                    {(r.type || 'keywords') === 'regex'
+                      ? <Input size="small" style={{ fontFamily: MONO, marginBottom: 6 }} placeholder={'正则，如 订单\\s*(\\w+) —— 括号里抓到的内容可在回复里用 {{1}} 引用'} disabled={locked}
+                          value={r.pattern} onChange={e => upd({ pattern: e.target.value })} data-testid="rule-pattern" />
+                      : <Select size="small" mode="tags" style={{ width: '100%', marginBottom: 6 }} tokenSeparators={[',', '，', '、']} disabled={locked}
+                          placeholder="关键词，回车添加（含任意一个就命中）" value={r.keywords || []} onChange={v => upd({ keywords: v })} data-testid="rule-keywords" />}
+                    <TextArea spellCheck={false} autoSize={{ minRows: 2, maxRows: 8 }} disabled={locked} style={{ fontFamily: MONO, fontSize: 12 }}
+                      placeholder={'回复内容，可以写文字或 JSON，用 {{1}} {{名字}} 引用请求里的内容'}
+                      value={r.reply} onChange={e => upd({ reply: e.target.value })} data-testid="rule-reply" />
+                    {(r.extracts || []).map((ex, k) => {
+                      const updEx = (patch) => upd({ extracts: r.extracts.map((x, j) => j === k ? { ...x, ...patch } : x) })
+                      return (
+                        <div key={k} style={{ display: 'flex', gap: 6, alignItems: 'center', marginTop: 6 }}>
+                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>取值</span>
+                          <Input size="small" style={{ width: 80 }} placeholder="变量名" disabled={locked} value={ex.var} onChange={e => updEx({ var: e.target.value })} />
+                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>在</span>
+                          <Select size="small" style={{ width: 130 }} disabled={locked} value={ex.scope || r.scope || 'last_user'} options={RULE_SCOPE_OPTIONS} onChange={v => updEx({ scope: v })} />
+                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>里找含</span>
+                          <Input size="small" style={{ width: 110 }} placeholder="关键词，如 李四" disabled={locked} value={ex.keyword} onChange={e => updEx({ keyword: e.target.value })} />
+                          <span style={{ fontSize: 12, color: '#86909c', whiteSpace: 'nowrap' }}>的那一行，取</span>
+                          <Input size="small" style={{ flex: 1, fontFamily: MONO }} placeholder="取值正则（选填，不填取后面第一个带数字的词）" disabled={locked} value={ex.pattern || ''} onChange={e => updEx({ pattern: e.target.value })} />
+                          <Button size="small" type="text" danger icon={<DeleteOutlined />} disabled={locked}
+                            onClick={() => upd({ extracts: r.extracts.filter((_, j) => j !== k) })} />
+                        </div>
+                      )
+                    })}
+                    <Button size="small" type="link" icon={<PlusOutlined />} disabled={locked} style={{ padding: 0, marginTop: 4 }}
+                      onClick={() => upd({ extracts: [...(r.extracts || []), { var: '', keyword: '', scope: r.scope || 'last_user', pattern: '' }] })}>
+                      添加取值（按名字找编号）
+                    </Button>
+                  </div>
+                )
+              })}
+              <Button size="small" type="dashed" icon={<PlusOutlined />} disabled={locked} data-testid="content-rule-add"
+                onClick={() => setRouteForm(f => ({ ...f, contentRules: [...(f.contentRules || []), newRule()] }))}>
+                添加规则
+              </Button>
+            </div>
+          )}
+
           {/* 响应内容 + 预览 — 左右分栏 */}
           {responseModeValue !== 'random' && (
             <div style={{ display: 'flex', gap: 12, minHeight: 0 }}>
@@ -1799,7 +1916,7 @@ export default function LlmMock() {
 
             {/* 智能应答判定 —— 这次请求被解析成了什么。`stream` 记的是**网关实际发出的值**，
                 流式降级到底有没有真发生，只能看这一格 */}
-            {expandedLogDetail.smartMeta && (
+            {expandedLogDetail.smartMeta && !expandedLogDetail.smartMeta.contentRule && (
               <div>
                 <div style={{ fontSize: 12, fontWeight: 600, color: '#4e5969', marginBottom: 6 }}>智能应答判定</div>
                 <div style={{
@@ -1841,6 +1958,29 @@ export default function LlmMock() {
                 </div>
               </div>
             )}
+
+            {/* 按内容规则回复：命中了哪条、取到了什么值 —— 规则配了却没生效时，这里能直接看到「没命中」 */}
+            {expandedLogDetail.smartMeta?.contentRule && (() => {
+              const c = expandedLogDetail.smartMeta.contentRule
+              return (
+                <div>
+                  <div style={{ fontSize: 12, fontWeight: 600, color: '#4e5969', marginBottom: 6 }}>按内容规则回复</div>
+                  <div style={{ fontSize: 12, padding: '10px 12px', borderRadius: 12, background: 'rgba(124,92,191,0.06)', border: '1px solid rgba(124,92,191,0.18)', lineHeight: 1.9 }}>
+                    {c.hit ? (
+                      <>
+                        <div>命中第 <b>{c.index}</b> 条规则{c.name ? `「${c.name}」` : ''}</div>
+                        {Object.keys(c.vars || {}).length > 0 && (
+                          <div style={{ fontFamily: MONO, color: '#4e5969' }}>
+                            取到的值：{Object.entries(c.vars).map(([k, v]) => `{{${k}}}=${v}`).join('　')}
+                          </div>
+                        )}
+                        {c.jsonValid === false && <div style={{ color: '#ff7d00' }}>⚠ 请求要求 JSON，但这条规则回的不是合法 JSON（已照回，没有报错）</div>}
+                      </>
+                    ) : <span style={{ color: '#86909c' }}>配了 {c.ruleCount} 条规则，这次请求一条都没命中，走了路由原来的回复</span>}
+                  </div>
+                </div>
+              )
+            })()}
 
             {/* LLM 专属：按 role 上色的对话气泡，比裸 JSON 好读，所以单独留一块 */}
             {expandedLogDetail.requestBody?.messages && (
