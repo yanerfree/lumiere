@@ -10,7 +10,7 @@
 import { useState, useEffect, useRef, useCallback } from 'react'
 import {
   Button, Space, Tag, Input, InputNumber, Select, Checkbox, Radio, Typography,
-  Alert, Drawer, Table, Progress, Tooltip, Popconfirm, App as AntApp,
+  Alert, Drawer, Table, Progress, Tooltip, Popconfirm, message,
 } from 'antd'
 import {
   PlusOutlined, DeleteOutlined, CopyOutlined, SendOutlined, StopOutlined,
@@ -76,7 +76,6 @@ const Field = ({ label, children, width }) => (
 )
 
 export default function NodePool() {
-  const { message } = AntApp.useApp()
   const saved = useRef(loadSaved()).current
   const [nodes, setNodes] = useState(saved.nodes)      // 页面上的节点清单（记在浏览器）
   const [send, setSend] = useState(saved.send)
@@ -152,7 +151,7 @@ export default function NodePool() {
     } catch { /* 已提示 */ } finally {
       setApplying(false)
     }
-  }, [message])
+  }, [])
 
   // 改了节点：正在跑就立刻同步给后端（改名字的输入框防抖一下）
   const changeNodes = (list, { debounce = false } = {}) => {
