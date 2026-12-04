@@ -14,7 +14,7 @@ import {
 } from 'antd'
 import {
   PlusOutlined, DeleteOutlined, CopyOutlined, SendOutlined, StopOutlined,
-  PlayCircleOutlined, PauseCircleOutlined, ClearOutlined,
+  PlayCircleOutlined, PauseCircleOutlined, ClearOutlined, SaveOutlined,
 } from '@ant-design/icons'
 import { api } from '../../utils/request'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -87,9 +87,16 @@ export default function NodePool() {
   const [sending, setSending] = useState(false)
   const applyTimer = useRef(null)
 
-  useEffect(() => {
-    localStorage.setItem(STORE_KEY, JSON.stringify({ nodes, send }))
+  const [savedAt, setSavedAt] = useState(null)
+  const persist = useCallback(() => {
+    try {
+      localStorage.setItem(STORE_KEY, JSON.stringify({ nodes, send }))
+      setSavedAt(new Date())
+      return true
+    } catch { return false }
   }, [nodes, send])
+  // 改动后自动存一份；点「保存」是手动再存一次并给出提示
+  useEffect(() => { persist() }, [persist])
 
   const live = Object.fromEntries((status?.nodes || []).map(n => [n.id, n]))
   const anyRunning = (status?.nodes || []).some(n => n.running)
@@ -353,6 +360,10 @@ export default function NodePool() {
         ) : (
           <Button type="primary" icon={<SendOutlined />} loading={sending} onClick={doSend}>发送</Button>
         )}
+        <Button icon={<SaveOutlined />} data-testid="node-pool-save"
+          onClick={() => (persist() ? message.success('已保存，刷新页面也不会丢') : message.error('保存失败：浏览器不让存（可能是无痕模式或存储已满）'))}>保存</Button>
+        {savedAt && <Text type="secondary" style={{ fontSize: 12 }} data-testid="node-pool-saved-at">
+          已保存 {savedAt.toLocaleTimeString('zh-CN', { hour12: false })}（存在当前浏览器里，换浏览器/换访问地址看不到）</Text>}
         {!anyRunning && <Text type="warning" style={{ fontSize: 12 }}>假节点没在运行，发出去网关也找不到它们</Text>}
       </div>
     </div>
