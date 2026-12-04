@@ -88,6 +88,16 @@ def test_会话键三种放法_中文不炸请求头():
         assert trace in body["messages"][-1]["content"]
 
 
+def test_请求头值带首尾空格会去掉():
+    run = SendRun(NodePool(), _cfg("http://x", sessionMode="same", sessionPlace="header",
+                                   sessionField="x-session-id", sessionValue="  sess-1 ",
+                                   headers=[{"key": "Authorization", "value": " Bearer abc "}]))
+    headers, _, _, value = run.build(1)
+    sent = run._encode_headers(headers)
+    assert sent["x-session-id"] == "sess-1" and value == "sess-1"
+    assert sent["Authorization"] == "Bearer abc"
+
+
 def test_空值请求头不发():
     run = SendRun(NodePool(), _cfg("http://x", headers=[{"key": "Authorization", "value": ""},
                                                          {"key": "X-K", "value": "v", "enabled": False}]))

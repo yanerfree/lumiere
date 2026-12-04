@@ -359,7 +359,7 @@ class SendRun:
         for h in c.get("headers") or []:
             k = str(h.get("key") or "").strip()
             if k and h.get("enabled", True) and str(h.get("value") or "").strip():
-                headers[k] = str(h.get("value") or "")
+                headers[k] = str(h.get("value") or "").strip()  # 值首尾空格去掉：带空格的请求头会被 HTTP 库直接拒发
         headers["X-NodePool-Trace"] = trace
 
         question = c.get("userPrompt") or "你好"
@@ -380,6 +380,7 @@ class SendRun:
             value = base if mode == "same" else f"{base}-{i:04d}"
             place = c.get("sessionPlace") or "uag_metadata"
             if place == "header":
+                value = value.strip()  # 请求头值首尾不能有空格，否则整条请求发不出去
                 headers[field] = value
             elif place == "body_metadata":
                 body["metadata"] = {field: value}
@@ -392,6 +393,7 @@ class SendRun:
         from urllib.parse import quote
         out = {}
         for k, v in headers.items():
+            v = str(v).strip()
             try:
                 v.encode("latin-1")
                 out[k] = v
